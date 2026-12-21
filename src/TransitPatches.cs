@@ -15,16 +15,21 @@ namespace Baiye.CompactTransit
         {
             if (id != "MinionNavGrid") return;
             transitions = AddEntry(transitions);
-            max_links_per_cell += 2;
+            max_links_per_cell += 3;
         }
         public static NavGrid.Transition[] AddEntry(NavGrid.Transition[] transitions)
         {
-            if (transitions.Any(StationNavigation.IsCompactEntry)) return transitions;
-            if (transitions.Length >= 256) throw new InvalidOperationException("Compact Transit: native navigation transition IDs are exhausted.");
-            var entry = new NavGrid.Transition(NavType.Floor, NavType.Tube, 0, 1, NavAxis.NA,
-                false, false, false, 40, "floor_tube_0_2", Array.Empty<CellOffset>(), Array.Empty<CellOffset>(),
-                StationNavigation.EntryMarker, Array.Empty<NavOffset>());
-            return transitions.Concat(new[] { entry }).ToArray();
+            var added = new List<NavGrid.Transition>(2);
+            if (!transitions.Any(StationNavigation.IsCompactEntry))
+                added.Add(new NavGrid.Transition(NavType.Floor, NavType.Tube, 0, 1, NavAxis.NA,
+                    false, false, false, 40, "floor_tube_0_2", Array.Empty<CellOffset>(), Array.Empty<CellOffset>(),
+                    StationNavigation.EntryMarker, Array.Empty<NavOffset>()));
+            if (!transitions.Any(StationNavigation.IsBottomArrival))
+                added.Add(new NavGrid.Transition(NavType.Tube, NavType.Floor, 0, 1, NavAxis.NA,
+                    false, false, false, 5, "tube_floor_0_-1", Array.Empty<CellOffset>(), Array.Empty<CellOffset>(),
+                    StationNavigation.ArrivalMarker, Array.Empty<NavOffset>()));
+            if (transitions.Length + added.Count > 256) throw new InvalidOperationException("Compact Transit: native navigation transition IDs are exhausted.");
+            return added.Count == 0 ? transitions : transitions.Concat(added).ToArray();
         }
     }
 
@@ -37,7 +42,7 @@ namespace Baiye.CompactTransit
             { __result = destination; return false; }
             // This added transition is only valid for our station. All original
             // transitions on ordinary tubes and entrances run the original code.
-            if (StationNavigation.IsCompactEntry(__instance)) { __result = Grid.InvalidCell; return false; }
+            if (StationNavigation.IsCompactEntry(__instance) || StationNavigation.IsBottomArrival(__instance)) { __result = Grid.InvalidCell; return false; }
             return true;
         }
     }
@@ -89,6 +94,29 @@ namespace Baiye.CompactTransit
                 break;
             }
             return original;
+        }
+    }
+
+    // Only an actual disembarkation opens the receiving doors. Through traffic
+    // and active launch sequences retain the native animation queue.
+    [HarmonyPatch(typeof(TubeTransitionLayer), nameof(TubeTransitionLayer.BeginTransition))]
+    internal static class CompactArrivalAnimation
+    {
+        static void Postfix(Navigator navigator, Navigator.ActiveTransition transition)
+        {
+            if (transition.start != NavType.Tube || transition.end != NavType.Floor || transition.x != 0) return;
+            int cell = Grid.PosToCell(navigator);
+            if (!Grid.IsCellOffsetValid(cell, 0, transition.y)) return;
+            int pad = Grid.OffsetCell(cell, 0, transition.y);
+            if (!StationRegistry.TryGet(pad, out var station) || station.Bottom != pad) return;
+            var obj = Grid.Objects[pad, (int)ObjectLayer.TravelTubeConnection];
+            if (obj == null || obj.GetComponent<CompactStation>() == null) return;
+            var controller = obj.GetComponent<KBatchedAnimController>();
+            if (controller == null) return;
+            var idle = controller.currentAnim;
+            if (idle != (HashedString)"on" && idle != (HashedString)"off" && idle != (HashedString)"idle") return;
+            controller.Play("arrival", KAnim.PlayMode.Once);
+            controller.Queue(idle, KAnim.PlayMode.Loop);
         }
     }
 

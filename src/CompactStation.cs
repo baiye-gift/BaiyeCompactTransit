@@ -15,6 +15,7 @@ namespace Baiye.CompactTransit
         private readonly PlatformSupport platform = new PlatformSupport();
         private bool networkRegistered;
         private bool cleaning;
+        private bool entranceSynced;
         private bool initialVisualRefresh = true;
         public Vector3 Position => transform.GetPosition();
         public bool TopConnected => topology != null && topology.TopConnected;
@@ -59,6 +60,13 @@ namespace Baiye.CompactTransit
                 if (platform.Anchor != Grid.InvalidCell) MarkDirty();
             }
             RefreshPorts();
+            // Registration starts with operational=false, even if the building
+            // was already operational before the native event subscription.
+            if (!entranceSynced && Grid.HasTubeEntrance[bottom])
+            {
+                Grid.SetTubeEntranceOperational(bottom, operational.IsOperational);
+                entranceSynced = true;
+            }
         }
 
         public bool ReadConnections()

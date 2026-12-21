@@ -22,6 +22,14 @@ namespace Baiye.CompactTransit
             }
             if (transition.start == NavType.Tube && transition.end == NavType.Floor)
             {
+                // Arrivals from below must change to Floor before crossing the
+                // pad. PathFinder rejects Tube(bottom) -> Tube(upper) -> Floor(bottom).
+                if (IsBottomArrival(transition))
+                {
+                    if (from == null && to != null && target == to.Bottom && cell == to.BottomPort
+                        && to.BottomConnected && HeadroomClear(to) && HasSideLanding(to, table)) destination = target;
+                    return true;
+                }
                 if (from != null && cell == from.Upper && target == from.Bottom && HeadroomClear(from)
                     && HasSideLanding(from, table)) destination = target;
                 return true;
@@ -43,28 +51,43 @@ namespace Baiye.CompactTransit
             return true;
         }
 
-        private static bool HeadroomClear(StationTopology station)
+        internal static bool HeadroomClear(StationTopology station)
         {
             var blockers = Grid.BuildFlags.Solid | Grid.BuildFlags.DupeImpassable;
             return (Grid.BuildMasks[station.Bottom] & blockers) == 0 && (Grid.BuildMasks[station.Upper] & blockers) == 0;
         }
 
         public static bool HasSideLanding(StationTopology station, NavTable table)
+            => LandingMask(station, table) != 0;
+
+        internal static int LandingMask(StationTopology station, NavTable table)
         {
+            int mask = 0;
             var blockers = Grid.BuildFlags.Solid | Grid.BuildFlags.DupeImpassable;
             for (int x = -1; x <= 1; x += 2)
             {
                 if (!Grid.IsCellOffsetValid(station.Bottom, x, 0) || !Grid.IsCellOffsetValid(station.Upper, x, 0)) continue;
                 int foot = Grid.OffsetCell(station.Bottom, x, 0), head = Grid.OffsetCell(station.Upper, x, 0);
-                if (table.IsValid(foot, NavType.Floor) && (Grid.BuildMasks[foot] & blockers) == 0
-                    && (Grid.BuildMasks[head] & blockers) == 0) return true;
+                if ((Grid.BuildMasks[head] & blockers) != 0) continue;
+                bool clear = (Grid.BuildMasks[foot] & blockers) == 0;
+                bool level = clear && table.IsValid(foot, NavType.Floor);
+                bool down = clear && Grid.IsCellOffsetValid(foot, 0, -1)
+                    && (Grid.BuildMasks[Grid.CellBelow(foot)] & blockers) == 0
+                    && table.IsValid(Grid.CellBelow(foot), NavType.Floor);
+                bool up = Grid.IsCellOffsetValid(head, 0, 1) && table.IsValid(head, NavType.Floor)
+                    && ((Grid.BuildMasks[Grid.CellAbove(head)] | Grid.BuildMasks[Grid.CellAbove(station.Upper)]) & blockers) == 0;
+                if (level || down || up) mask |= x < 0 ? 1 : 2;
             }
-            return false;
+            return mask;
         }
 
         // A private array identity marks only the transition we append. Other
         // mods may add their own floor->tube steps with identical geometry.
         internal static readonly NavOffset[] EntryMarker = new NavOffset[0];
+        internal static readonly NavOffset[] ArrivalMarker = new NavOffset[0];
+        internal static bool IsBottomArrival(NavGrid.Transition transition) => transition.start == NavType.Tube
+            && transition.end == NavType.Floor && transition.x == 0 && transition.y == 1
+            && object.ReferenceEquals(transition.validNavOffsets, ArrivalMarker);
         public static bool IsCompactEntry(NavGrid.Transition transition) => transition.start == NavType.Floor
             && transition.end == NavType.Tube && transition.x == 0 && transition.y == 1
             && object.ReferenceEquals(transition.validNavOffsets, EntryMarker);

@@ -18,7 +18,7 @@ namespace Baiye.CompactTransit
             def.EnergyConsumptionWhenActive = 960f;
             def.Entombable = true;
             def.AudioCategory = "Metal";
-            def.PowerInputOffset = new CellOffset(0, 0);
+            def.PowerInputOffset = new CellOffset(0, 1);
             def.LogicInputPorts = LogicOperationalController.CreateSingleInputPortList(new CellOffset(0, 1));
             def.UtilityInputOffset = new CellOffset(0, -1);
             def.UtilityOutputOffset = new CellOffset(0, 2);

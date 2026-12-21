@@ -181,9 +181,13 @@ static class Program
             Assert(Resolve(NavType.Tube,NavType.Tube,B+20,0,1)==B+40,"isolated stop blocks through travel");
         });
         Test("a single clear side is sufficient to leave the platform", () => {
+            Assert(StationRegistry.TryGet(B,out var station),"missing station");
+            Assert(StationNavigation.LandingMask(station,table)==3,"both exits expected");
             Grid.BuildMasks[B-1]=Grid.BuildFlags.Solid;
+            Assert(StationNavigation.LandingMask(station,table)==2,"right exit expected");
             Assert(Resolve(NavType.Tube,NavType.Floor,B+20,0,-1)==B,"clear right side cannot receive");
             Grid.BuildMasks[B+21]=Grid.BuildFlags.DupeImpassable;
+            Assert(StationNavigation.LandingMask(station,table)==0,"no exits expected");
             Assert(Resolve(NavType.Tube,NavType.Floor,B+20,0,-1)==-1,"blocked right headroom accepts exit");
         });
         Test("upper terminal supports entry and exit", () => {
@@ -244,7 +248,7 @@ static class Program
             try {
                 foreach(var type in typeof(CompactTransitMod).Assembly.GetTypes().Where(t=>t.GetCustomAttributes(typeof(HarmonyPatch),false).Length>0))
                     targets += harmony.CreateClassProcessor(type).Patch().Count;
-                Assert(targets >= 9, "missing production patch targets");
+                Assert(targets >= 10, "missing production patch targets");
             } finally { harmony.UnpatchAll(harmony.Id); }
         });
         Test("production patch admits the compact entry on native Transition.IsValid", () => {
@@ -252,10 +256,65 @@ static class Program
             harmony.CreateClassProcessor(typeof(CompactNavigationValidation)).Patch();
             try {
                 var entries = CompactNavigationTransitions.AddEntry(Array.Empty<NavGrid.Transition>());
-                Assert(entries.Length==1 && entries[0].IsValid(B,table)==B+20,"native patch rejected compact entry");
+                Assert(entries.Length==2 && entries[0].IsValid(B,table)==B+20,"native patch rejected compact entry");
                 Assert(entries[0].IsValid(B+3,table)==-1,"native patch enabled plain-floor entry");
                 Assert(T(NavType.Tube,NavType.Floor,0,-1).IsValid(B+20,table)==B,"native patch rejected compact exit");
             } finally { harmony.UnpatchAll(harmony.Id); }
+        });
+        Test("two terminal stations support full routes in both directions without a tube U-turn", () => {
+            Fixture(true,false);
+            int high = B+60;
+            StationRegistry.Publish(new StationTopology(high,20,false,true));
+            foreach(int cell in new[]{high,high+20}) table.SetValid(cell,NavType.Tube,true);
+            foreach(int cell in new[]{high-1,high,high+1}) table.SetValid(cell,NavType.Floor,true);
+            var harmony=new Harmony("baiye.tests.compact.terminals");
+            harmony.CreateClassProcessor(typeof(CompactNavigationValidation)).Patch();
+            try {
+                var steps=CompactNavigationTransitions.AddEntry(new[]{
+                    T(NavType.Floor,NavType.Floor,1,0),T(NavType.Floor,NavType.Floor,-1,0),
+                    T(NavType.Tube,NavType.Tube,0,1),T(NavType.Tube,NavType.Tube,0,-1),
+                    T(NavType.Tube,NavType.Floor,0,-1)});
+                var floor=NavType.Floor; var tube=NavType.Tube;
+                bool Route(params (int cell, NavType type)[] nodes) {
+                    for(int i=1;i<nodes.Length;i++) {
+                        var prev=nodes[i-1]; var next=nodes[i];
+                        // PathFinder.AddPotentials filters parent returns before evaluating the destination type.
+                        if(i>=2 && nodes[i-2].cell==next.cell && nodes[i-2].type==prev.type) return false;
+                        if(!table.IsValid(prev.cell,prev.type) || !steps.Any(s=>s.start==prev.type &&
+                            s.end==next.type && Grid.OffsetCell(prev.cell,s.x,s.y)==next.cell && s.IsValid(prev.cell,table)==next.cell)) return false;
+                    }
+                    return true;
+                }
+                Assert(!Route((high,tube),(high+20,tube),(high,floor)),"old reversal accepted");
+                foreach(int side in new[]{-1,1}) {
+                    Assert(Route((B-side,floor),(B,floor),(B+20,tube),(B+40,tube),
+                        (high,floor),(high+side,floor)),"lower launch to upper walkway failed");
+                    Assert(Route((high-side,floor),(high,floor),(high+20,tube),(high,tube),
+                        (B+40,tube),(B+20,tube),(B,floor),(B+side,floor)),"return trip failed");
+                }
+                var arrival=steps.Single(StationNavigation.IsBottomArrival);
+                table.SetValid(B+4,floor,true);
+                Assert(arrival.IsValid(B+4-20,table)==-1,"ordinary pipe gains exit");
+                Grid.BuildMasks[high-1]=Grid.BuildMasks[high+1]=Grid.BuildFlags.Solid;
+                Assert(arrival.IsValid(high-20,table)==-1,"closed station admits arrival");
+                Grid.BuildMasks[high+1]=0;
+                StationRegistry.Publish(new StationTopology(high,20,false,false));
+                Assert(arrival.IsValid(high-20,table)==-1,"disconnected arrival accepted");
+            } finally { harmony.UnpatchAll(harmony.Id); }
+        });
+        Test("side landing one step down needs a clear approach", () => {
+            table.SetValid(B-1,NavType.Floor,false); table.SetValid(B+1,NavType.Floor,false);
+            table.SetValid(B-21,NavType.Floor,true);
+            Assert(Resolve(NavType.Tube,NavType.Floor,B+20,0,-1)==B,"step down inaccessible");
+            Grid.BuildMasks[B+19]=Grid.BuildFlags.Solid;
+            Assert(Resolve(NavType.Tube,NavType.Floor,B+20,0,-1)==-1,"step through ceiling");
+        });
+        Test("side landing one step up requires clearance above the station", () => {
+            table.SetValid(B-1,NavType.Floor,false); table.SetValid(B+1,NavType.Floor,false);
+            table.SetValid(B+21,NavType.Floor,true); Grid.BuildMasks[B+1]=Grid.BuildFlags.Solid;
+            Assert(Resolve(NavType.Tube,NavType.Floor,B+20,0,-1)==B,"step up inaccessible");
+            Grid.BuildMasks[B+40]=Grid.BuildFlags.Solid;
+            Assert(Resolve(NavType.Tube,NavType.Floor,B+20,0,-1)==-1,"step up through ceiling");
         });
         Test("native floor walking reaches the launch pad from both sides", () => {
             table.SetValid(B-1,NavType.Floor,true); table.SetValid(B+1,NavType.Floor,true);
@@ -289,8 +348,8 @@ static class Program
         Test("entry injection is idempotent and preserves another mod's step", () => {
             var foreign=T(NavType.Floor,NavType.Tube,0,1);
             var added=CompactNavigationTransitions.AddEntry(new[]{foreign});
-            Assert(added.Length==2,"foreign step incorrectly treated as our marker");
-            Assert(CompactNavigationTransitions.AddEntry(added).Length==2,"duplicate compact entry appended");
+            Assert(added.Length==3,"foreign step incorrectly treated as our marker");
+            Assert(CompactNavigationTransitions.AddEntry(added).Length==3,"duplicate compact entry appended");
             Assert(!StationNavigation.IsCompactEntry(foreign),"foreign step captured");
         });
         Test("cleanup and rebuilding remove stale station ownership", () => {
